@@ -9,6 +9,17 @@
         WHERE s.kind = #{kind} AND s.task_id = #{taskId}
             AND (j.permit_held = TRUE OR j.state NOT IN ('SUCCEEDED','PARTIAL_FAILED','FAILED','CANCELLED','UNKNOWN_SUBMISSION'))
     </select>
+    <select id="countActiveJobsForApiConfig" resultType="long">
+        SELECT COUNT(*) FROM afv_remote_generation_job j JOIN afv_generation_submission s ON s.id = j.submission_id
+        WHERE s.api_config_id = #{apiConfigId}
+            AND (j.permit_held = TRUE OR j.phase &lt;&gt; 'FINISHED')
+    </select>
+    <select id="selectLastActivityAtForApiConfig" resultType="java.time.LocalDateTime">
+        SELECT MAX(GREATEST(s.updated_at, COALESCE(j.updated_at, s.updated_at)))
+        FROM afv_generation_submission s
+        LEFT JOIN afv_remote_generation_job j ON j.submission_id = s.id
+        WHERE s.api_config_id = #{apiConfigId}
+    </select>
     <select id="selectAgentInvocation" resultType="com.stonewu.fusion.entity.generation.GenerationSubmissionEntity">
         SELECT id, request_hash, kind FROM afv_generation_submission
         WHERE scope_key = #{scope}

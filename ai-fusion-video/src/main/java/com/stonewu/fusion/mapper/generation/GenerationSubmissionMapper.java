@@ -7,11 +7,17 @@ import com.stonewu.fusion.service.generation.job.AssetImageReferenceSnapshot;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.time.LocalDateTime;
+
 @Mapper
 public interface GenerationSubmissionMapper extends BaseMapper<GenerationSubmissionEntity> {
     String lock(@Param("id") String id);
 
     long countActiveJobs(@Param("kind") String kind, @Param("taskId") long taskId);
+
+    long countActiveJobsForApiConfig(@Param("apiConfigId") long apiConfigId);
+
+    LocalDateTime selectLastActivityAtForApiConfig(@Param("apiConfigId") long apiConfigId);
 
     GenerationSubmissionEntity selectAgentInvocation(@Param("scope") String scope,
                                                      @Param("agentRunId") String agentRunId,

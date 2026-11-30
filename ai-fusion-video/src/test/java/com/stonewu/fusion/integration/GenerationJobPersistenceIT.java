@@ -346,6 +346,20 @@ class GenerationJobPersistenceIT {
         assertThat(jobs.get(job.id()).phase()).isEqualTo("PREPARING");
     }
 
+    @Test
+    void apiConfigActivityReflectsActiveJobsAndLatestJobUpdate() {
+        String id = insert("READY");
+        assertThat(jobs.hasActiveJobsForApiConfig(1L)).isTrue();
+
+        jdbc.update("UPDATE afv_generation_submission SET updated_at = TIMESTAMPADD(MINUTE, -40, UTC_TIMESTAMP(6)) "
+                + "WHERE id = ?", id);
+        jdbc.update("UPDATE afv_remote_generation_job SET state = 'SUCCEEDED', phase = 'FINISHED', "
+                + "updated_at = TIMESTAMPADD(MINUTE, -40, UTC_TIMESTAMP(6)) WHERE submission_id = ?", id);
+
+        assertThat(jobs.hasActiveJobsForApiConfig(1L)).isFalse();
+        assertThat(jobs.lastActivityAtForApiConfig(1L)).isBefore(jobs.now().minusMinutes(39));
+    }
+
     private String insert(String state) {
         String id = UUID.randomUUID().toString();
         var actor = ResourceCommandContext.user(new CanvasActor(101, null), null);

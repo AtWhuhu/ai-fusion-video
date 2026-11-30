@@ -108,6 +108,14 @@ public class GenerationJobRepository {
         return jobMapper.heartbeat(claim.id(), claim.owner(), claim.epoch()) == 1;
     }
 
+    public boolean hasActiveJobsForApiConfig(long apiConfigId) {
+        return submissions.countActiveJobsForApiConfig(apiConfigId) > 0;
+    }
+
+    public LocalDateTime lastActivityAtForApiConfig(long apiConfigId) {
+        return submissions.selectLastActivityAtForApiConfig(apiConfigId);
+    }
+
     /**
      * 所有状态提交按受理记录、子执行的顺序加锁。
      */
