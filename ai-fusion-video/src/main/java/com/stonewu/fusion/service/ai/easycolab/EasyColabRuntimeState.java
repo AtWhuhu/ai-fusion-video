@@ -29,6 +29,8 @@ public class EasyColabRuntimeState {
     private String comfyUiUrl;
     private Long apiConfigId;
     private Integer importedWorkflowCount;
+    /** 最近一次进入可生成状态的时间（UTC） */
+    private LocalDateTime readyAt;
     private String message;
     private String error;
     private LocalDateTime updatedAt;

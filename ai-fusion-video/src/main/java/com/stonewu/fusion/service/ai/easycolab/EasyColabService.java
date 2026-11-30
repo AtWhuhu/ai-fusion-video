@@ -6,6 +6,7 @@ import com.stonewu.fusion.common.BusinessException;
 import com.stonewu.fusion.entity.ai.ApiConfig;
 import com.stonewu.fusion.service.ai.ApiConfigService;
 import com.stonewu.fusion.service.ai.easycolab.EasyColabRuntimeState.Phase;
+import com.stonewu.fusion.service.generation.job.GenerationJobRepository;
 import cn.hutool.core.util.StrUtil;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
@@ -19,6 +20,8 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -47,6 +50,7 @@ public class EasyColabService {
     private final EasyColabRuntimeClient runtimeClient;
     private final EasyColabPresetImporter presetImporter;
     private final ApiConfigService apiConfigService;
+    private final GenerationJobRepository generationJobs;
     private final ObjectMapper objectMapper;
     private final SecureRandom random = new SecureRandom();
 
@@ -114,6 +118,7 @@ public class EasyColabService {
         state.setServiceUrl(null);
         state.setComfyUiUrl(null);
         state.setImportedWorkflowCount(null);
+        state.setReadyAt(null);
         state.setError(null);
         state.getLogs().clear();
         transition(Phase.WAKING, "正在申请 Colab " + gpuType + " 实例");
@@ -149,9 +154,65 @@ public class EasyColabService {
                     state.setComfyUiUrl(null);
                 }
                 transition(Phase.IDLE, "Colab 实例已停止，EasyColab 渠道已停用");
+                return;
             }
+            releaseIfIdle();
         } catch (BusinessException e) {
             appendLog("心跳失败: " + e.getMessage());
+        }
+    }
+
+    private void releaseIfIdle() {
+        Integer idleTimeoutMinutes;
+        Long apiConfigId;
+        synchronized (this) {
+            if (state.getPhase() != Phase.READY) {
+                return;
+            }
+            idleTimeoutMinutes = state.getIdleTimeoutMinutes();
+            apiConfigId = state.getApiConfigId();
+        }
+        if (apiConfigId == null || idleTimeoutMinutes == null || idleTimeoutMinutes <= 0) {
+            return;
+        }
+        try {
+            if (generationJobs.hasActiveJobsForApiConfig(apiConfigId)) {
+                return;
+            }
+            LocalDateTime lastActivity = generationJobs.lastActivityAtForApiConfig(apiConfigId);
+            LocalDateTime idleSince = readySinceUtc();
+            if (lastActivity != null && (idleSince == null || lastActivity.isAfter(idleSince))) {
+                idleSince = lastActivity;
+            }
+            LocalDateTime now = generationJobs.now();
+            if (idleSince == null || idleSince.plusMinutes(idleTimeoutMinutes).isAfter(now)) {
+                return;
+            }
+        } catch (RuntimeException e) {
+            log.warn("[EasyColab] 闲置自动释放检查失败", e);
+            appendLog("闲置自动释放检查失败，将在下次心跳重试");
+            return;
+        }
+        synchronized (this) {
+            if (state.getPhase() != Phase.READY) {
+                return;
+            }
+            transition(Phase.RELEASING, "闲置 " + idleTimeoutMinutes + " 分钟无生成任务，正在自动释放 Colab 实例");
+            Thread.ofVirtual().name("easycolab-idle-release").start(() -> runRelease(
+                    "闲置 " + idleTimeoutMinutes + " 分钟无生成任务，Colab 实例已自动释放"));
+        }
+    }
+
+    private LocalDateTime readySinceUtc() {
+        synchronized (this) {
+            if (state.getReadyAt() != null) {
+                return state.getReadyAt();
+            }
+            if (state.getUpdatedAt() == null) {
+                return null;
+            }
+            return state.getUpdatedAt().atZone(ZoneId.systemDefault())
+                    .withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
         }
     }
 
@@ -257,6 +318,10 @@ public class EasyColabService {
     }
 
     private void runRelease() {
+        runRelease(null);
+    }
+
+    private void runRelease(String completionMessage) {
         try {
             JsonNode result = bridge.runJson("stop_all");
             if (!result.path("ok").asBoolean()) {
@@ -267,7 +332,8 @@ public class EasyColabService {
                 state.setServiceUrl(null);
                 state.setComfyUiUrl(null);
             }
-            transition(Phase.IDLE, result.path("message").asText("Colab 实例已释放"));
+            transition(Phase.IDLE, completionMessage != null ? completionMessage
+                    : result.path("message").asText("Colab 实例已释放"));
         } catch (RuntimeException e) {
             log.warn("[EasyColab] 释放失败", e);
             fail(e.getMessage());
@@ -303,6 +369,9 @@ public class EasyColabService {
     private synchronized void transition(Phase phase, String message) {
         state.setPhase(phase);
         state.setMessage(message);
+        if (phase == Phase.READY) {
+            state.setReadyAt(LocalDateTime.now(ZoneOffset.UTC));
+        }
         appendLog(message);
     }
 

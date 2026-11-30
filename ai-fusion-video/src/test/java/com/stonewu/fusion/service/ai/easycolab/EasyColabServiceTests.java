@@ -6,6 +6,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.stonewu.fusion.entity.ai.ApiConfig;
 import com.stonewu.fusion.service.ai.ApiConfigService;
 import com.stonewu.fusion.service.ai.easycolab.EasyColabRuntimeState.Phase;
+import com.stonewu.fusion.service.generation.job.GenerationJobRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -18,6 +19,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -39,6 +42,8 @@ class EasyColabServiceTests {
     private EasyColabPresetImporter presetImporter;
     @Mock
     private ApiConfigService apiConfigService;
+    @Mock
+    private GenerationJobRepository generationJobs;
 
     private EasyColabService service;
     private Path envDump;
@@ -79,7 +84,8 @@ class EasyColabServiceTests {
         properties.setPython("python3");
         properties.setHomeDir(dir.resolve("home").toString());
         EasyColabBridge bridge = new EasyColabBridge(properties, MAPPER);
-        service = new EasyColabService(properties, bridge, runtimeClient, presetImporter, apiConfigService, MAPPER);
+        service = new EasyColabService(properties, bridge, runtimeClient, presetImporter, apiConfigService,
+                generationJobs, MAPPER);
     }
 
     @Test
@@ -165,6 +171,72 @@ class EasyColabServiceTests {
         verify(apiConfigService).updateApiConfig(42L, null, null, null, null, null, null,
                 null, null, null, null, null, null, null,
                 null, null, null, null, 0, null);
+    }
+
+    @Test
+    void keepaliveAutoReleasesAfterConfiguredIdleTimeoutWithoutGeneration() throws Exception {
+        Files.createDirectories(dir.resolve("home"));
+        EasyColabRuntimeState saved = readyState();
+        saved.setIdleTimeoutMinutes(30);
+        saved.setReadyAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(45));
+        MAPPER.writeValue(dir.resolve("home/afv-easycolab-state.json").toFile(), saved);
+        service.loadState();
+        when(apiConfigService.getById(42L)).thenReturn(ApiConfig.builder().id(42L).platform("comfyui").build());
+        Files.writeString(keepaliveOverride, "{\"logged_in\":true,\"active_assignments\":1}");
+        when(generationJobs.hasActiveJobsForApiConfig(42L)).thenReturn(false);
+        when(generationJobs.lastActivityAtForApiConfig(42L)).thenReturn(null);
+        when(generationJobs.now()).thenReturn(LocalDateTime.now(ZoneOffset.UTC));
+
+        service.keepalive();
+        EasyColabRuntimeState state = awaitPhase(Phase.IDLE);
+
+        assertThat(state.getMessage()).isEqualTo("闲置 30 分钟无生成任务，Colab 实例已自动释放");
+        assertThat(state.getServiceUrl()).isNull();
+        assertThat(state.getComfyUiUrl()).isNull();
+    }
+
+    @Test
+    void keepaliveDoesNotAutoReleaseWhileGenerationIsActive() throws Exception {
+        Files.createDirectories(dir.resolve("home"));
+        EasyColabRuntimeState saved = readyState();
+        saved.setIdleTimeoutMinutes(30);
+        saved.setReadyAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(2));
+        MAPPER.writeValue(dir.resolve("home/afv-easycolab-state.json").toFile(), saved);
+        service.loadState();
+        Files.writeString(keepaliveOverride, "{\"logged_in\":true,\"active_assignments\":1}");
+        when(generationJobs.hasActiveJobsForApiConfig(42L)).thenReturn(true);
+
+        service.keepalive();
+
+        assertThat(service.getState().getPhase()).isEqualTo(Phase.READY);
+    }
+
+    @Test
+    void keepaliveDoesNotAutoReleaseBeforeIdleTimeout() throws Exception {
+        Files.createDirectories(dir.resolve("home"));
+        EasyColabRuntimeState saved = readyState();
+        saved.setIdleTimeoutMinutes(30);
+        Files.writeString(keepaliveOverride, "{\"logged_in\":true,\"active_assignments\":1}");
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        saved.setReadyAt(now.minusMinutes(10));
+        MAPPER.writeValue(dir.resolve("home/afv-easycolab-state.json").toFile(), saved);
+        service.loadState();
+        when(generationJobs.hasActiveJobsForApiConfig(42L)).thenReturn(false);
+        when(generationJobs.lastActivityAtForApiConfig(42L)).thenReturn(now.minusHours(2));
+        when(generationJobs.now()).thenReturn(now);
+
+        service.keepalive();
+
+        assertThat(service.getState().getPhase()).isEqualTo(Phase.READY);
+    }
+
+    private EasyColabRuntimeState readyState() {
+        EasyColabRuntimeState saved = new EasyColabRuntimeState();
+        saved.setPhase(Phase.READY);
+        saved.setApiConfigId(42L);
+        saved.setServiceUrl("https://abc.gradio.live");
+        saved.setComfyUiUrl("https://x.trycloudflare.com");
+        return saved;
     }
 
     private EasyColabRuntimeState awaitPhase(Phase phase) throws InterruptedException {
