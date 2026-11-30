@@ -140,6 +140,15 @@ public class EasyColabService {
             JsonNode result = bridge.runJson("keepalive");
             if (!result.path("ok").asBoolean()) {
                 appendLog("心跳失败: " + result.path("error").asText());
+                return;
+            }
+            if (result.path("logged_in").asBoolean() && result.path("active_assignments").asInt(-1) == 0) {
+                disableManagedApiConfig();
+                synchronized (this) {
+                    state.setServiceUrl(null);
+                    state.setComfyUiUrl(null);
+                }
+                transition(Phase.IDLE, "Colab 实例已停止，EasyColab 渠道已停用");
             }
         } catch (BusinessException e) {
             appendLog("心跳失败: " + e.getMessage());
@@ -253,12 +262,7 @@ public class EasyColabService {
             if (!result.path("ok").asBoolean()) {
                 throw new BusinessException(502, result.path("error").asText("释放 Colab 实例失败"));
             }
-            ApiConfig managed = findManagedApiConfig();
-            if (managed != null) {
-                apiConfigService.updateApiConfig(managed.getId(), null, null, null, null, null, null,
-                        null, null, null, null, null, null, null,
-                        null, null, null, null, 0, null);
-            }
+            disableManagedApiConfig();
             synchronized (this) {
                 state.setServiceUrl(null);
                 state.setComfyUiUrl(null);
@@ -267,6 +271,15 @@ public class EasyColabService {
         } catch (RuntimeException e) {
             log.warn("[EasyColab] 释放失败", e);
             fail(e.getMessage());
+        }
+    }
+
+    private void disableManagedApiConfig() {
+        ApiConfig managed = findManagedApiConfig();
+        if (managed != null) {
+            apiConfigService.updateApiConfig(managed.getId(), null, null, null, null, null, null,
+                    null, null, null, null, null, null, null,
+                    null, null, null, null, 0, null);
         }
     }
 

@@ -42,11 +42,13 @@ class EasyColabServiceTests {
 
     private EasyColabService service;
     private Path envDump;
+    private Path keepaliveOverride;
 
     @BeforeEach
     void setUp() throws IOException {
         Path bridgeDir = Files.createDirectories(dir.resolve("bridge"));
         envDump = dir.resolve("env.txt");
+        keepaliveOverride = dir.resolve("keepalive.json");
         Files.writeString(bridgeDir.resolve("colab_bridge.py"), """
                 import json, os, sys
                 cmd = sys.argv[1]
@@ -60,9 +62,18 @@ class EasyColabServiceTests {
                 elif cmd == "stop_all":
                     print("log line")
                     print(json.dumps({"ok": True, "message": "released"}))
+                elif cmd == "keepalive":
+                    payload = {"ok": True, "cmd": cmd, "home": os.environ["HOME"]}
+                    if os.path.exists(%s):
+                        with open(%s) as f:
+                            payload.update(json.load(f))
+                    print(json.dumps(payload))
                 else:
                     print(json.dumps({"ok": True, "cmd": cmd, "home": os.environ["HOME"]}))
-                """.formatted(MAPPER.writeValueAsString(envDump.toString())));
+                """.formatted(
+                MAPPER.writeValueAsString(envDump.toString()),
+                MAPPER.writeValueAsString(keepaliveOverride.toString()),
+                MAPPER.writeValueAsString(keepaliveOverride.toString())));
         EasyColabProperties properties = new EasyColabProperties();
         properties.setBridgeDir(bridgeDir.toString());
         properties.setPython("python3");
@@ -126,6 +137,31 @@ class EasyColabServiceTests {
 
         assertThat(state.getComfyUiUrl()).isNull();
         assertThat(state.getMessage()).isEqualTo("released");
+        verify(apiConfigService).updateApiConfig(42L, null, null, null, null, null, null,
+                null, null, null, null, null, null, null,
+                null, null, null, null, 0, null);
+    }
+
+    @Test
+    void keepaliveMarksRuntimeStoppedWhenGoogleReportsNoAssignments() throws Exception {
+        Files.createDirectories(dir.resolve("home"));
+        EasyColabRuntimeState saved = new EasyColabRuntimeState();
+        saved.setPhase(Phase.READY);
+        saved.setApiConfigId(42L);
+        saved.setServiceUrl("https://abc.gradio.live");
+        saved.setComfyUiUrl("https://x.trycloudflare.com");
+        MAPPER.writeValue(dir.resolve("home/afv-easycolab-state.json").toFile(), saved);
+        service.loadState();
+        when(apiConfigService.getById(42L)).thenReturn(ApiConfig.builder().id(42L).platform("comfyui").build());
+        Files.writeString(keepaliveOverride, "{\"logged_in\":true,\"active_assignments\":0}");
+
+        service.keepalive();
+
+        EasyColabRuntimeState state = service.getState();
+        assertThat(state.getPhase()).isEqualTo(Phase.IDLE);
+        assertThat(state.getServiceUrl()).isNull();
+        assertThat(state.getComfyUiUrl()).isNull();
+        assertThat(state.getMessage()).isEqualTo("Colab 实例已停止，EasyColab 渠道已停用");
         verify(apiConfigService).updateApiConfig(42L, null, null, null, null, null, null,
                 null, null, null, null, null, null, null,
                 null, null, null, null, 0, null);
